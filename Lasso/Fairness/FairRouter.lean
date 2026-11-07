@@ -496,32 +496,36 @@ theorem modelCheckCrossSplit_nonEmpty_sat (kept : Formula α) (dss : List (List 
   exact ⟨ρ, hρ, (NNF.holds_crossAllDNF _ _).mp ⟨d, hd, hfg, hgf⟩, hviol, hstates⟩
 
 set_option maxHeartbeats 1000000 in
-/-- Completeness of the prune with the split given: a reported witness is a run satisfying every hoisted conjunct through one of its options and violating the kept property.
-
-The prune checks each conjunct's option on that option's own region, and `hstate` makes every step out of a state agree on
-each hoisted region, so availability one at a time implies availability together. -/
-theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
+/-- The witness half of `modelCheckPruneSplit_nonEmpty_sat`: a lasso that the prune's report-time
+validator accepts, at whatever bitmask the reporting search had committed, is a run satisfying every
+hoisted conjunct through one of its options and violating the kept property. `hstate` is what makes the
+selected options jointly available on that run. Stated on its own so that a route which validates its
+lasso itself can reuse it. -/
+theorem exists_run_of_validated_lasso (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
     (sysInit : List SysState) (sysSucc : SysState → Array (LStep α SysState))
     (sysLabel : SysState → Std.HashSet α)
     (hstate : ∀ ds ∈ dss, ∀ d ∈ ds, LSys.StateOnly sysSucc sysLabel d.1.eval)
-    {stem loop : List (SysState × Nat)}
-    (h : modelCheckPruneSplit kept dss sysInit sysSucc sysLabel = .nonEmpty stem loop) :
+    {tgba : TGBA α} (htg : ltl3ba (kept.toNNF false) = some tgba) (bits : Nat)
+    (ac : TAcceptingCycle (TGBAProduct.initialStates tgba sysInit)
+      (TGBAProduct.getSuccessors tgba sysSucc sysLabel)
+      ((CompiledSpec.of (streettRSpecOf tgba sysSucc sysLabel dss)).spec.regionMarks
+        (regionOf (CompiledSpec.of (streettRSpecOf tgba sysSucc sysLabel dss)) bits))
+      (CompiledSpec.of (streettRSpecOf tgba sysSucc sysLabel dss)).numMarks)
+    (hfair : ((CompiledSpec.of (streettRSpecOf tgba sysSucc sysLabel dss)).atBits bits).fairCycleOpts
+      (cycleEdges ac.cycle) = true) :
     ∃ ρ : Nat → LSys.Edge α SysState, (LSys.toSpec sysSucc sysInit sysLabel).isRun ρ ∧
       (∀ ds ∈ dss, ∃ d ∈ ds, NNF.FairDisjunct.holds (LSys.valuation sysLabel ρ) d) ∧
       ¬ Formula.directSatisfies (LSys.valuation sysLabel ρ) kept ∧
-      (∀ n, (lassoAt stem loop.tail n).map Prod.fst = some (ρ n).1) := by
-  obtain ⟨tgba, htg⟩ := Option.isSome_iff_exists.mp (ltl3ba_isSome (kept.toNNF false))
-  rw [modelCheckPruneSplit_eq kept dss sysInit sysSucc sysLabel htg] at h
-  obtain ⟨bits, ac, hstem, hcyc, hfair⟩ := streettCheck_nonEmpty_valid _ (CompiledSpec.of_wf _) _ _ _ _ h
+      (∀ n, (lassoAt ac.stem ac.cycle n).map Prod.fst = some (ρ n).1) := by
   set cs := (CompiledSpec.of (streettRSpecOf tgba sysSucc sysLabel dss)).atBits bits with hcs
   have hcsspec : cs.spec = streettRSpecOf tgba sysSucc sysLabel dss := rfl
   have hmono : cs.spec.Mono :=
     (TGBAProduct.streettRSpecOf_compat tgba sysSucc sysLabel _ _).toMono
   -- One option per conjunct, as the report-time validator reports them, each at its own region. `hstate` makes them joint below.
   have hsel0 : ∀ ds ∈ dss, ∃ d, d ∈ ds ∧
-      (∀ e ∈ cycleEdges loop.tail,
+      (∀ e ∈ cycleEdges ac.cycle,
         e.2 ∈ TGBAProduct.keptSuccs tgba sysSucc sysLabel d.1.eval e.1) ∧
-      (∀ g ∈ d.2, ∃ e ∈ cycleEdges loop.tail,
+      (∀ g ∈ d.2, ∃ e ∈ cycleEdges ac.cycle,
         e.2 ∈ TGBAProduct.keptSuccs tgba sysSucc sysLabel (fun l => d.1.eval l && g.eval l) e.1) := by
     intro ds hds
     obtain ⟨i, hi, hci⟩ : ∃ i, ∃ _ : i < cs.spec.conjuncts.size,
@@ -560,17 +564,17 @@ theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List 
     fun d hd l hl => List.all_eq_true.mp hl d hd
   -- Jointness: each selected region is available on every cycle edge, so by `StateOnly` each holds at the edge's source state.
   -- Hence so does their conjunction, and a `StateOnly` region true at a state admits every step out of it.
-  have hrsrc : ∀ p ∈ loop.tail, r (sysLabel p.1) = true := by
+  have hrsrc : ∀ p ∈ ac.cycle, r (sysLabel p.1) = true := by
     intro p hp
     obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hp
     refine List.all_eq_true.mpr fun d hd => ?_
     obtain ⟨⟨ds, hds⟩, -, rfl⟩ := List.mem_map.mp hd
-    rw [← getElem!_pos loop.tail i hi]
+    rw [← getElem!_pos ac.cycle i hi]
     exact TGBAProduct.region_of_mem_keptSuccs_stateOnly tgba sysSucc sysLabel
       (hstate ds hds _ (hmem ds hds))
-      (hR ds hds (loop.tail[i]!, loop.tail[(i + 1) % loop.tail.length]!)
+      (hR ds hds (ac.cycle[i]!, ac.cycle[(i + 1) % ac.cycle.length]!)
         (mem_cycleEdges_iff.mpr ⟨i, hi, rfl⟩))
-  have hcycsrc : ∀ p ∈ ac.cycle, r (sysLabel p.1) = true := by rw [hcyc]; exact hrsrc
+  have hcycsrc : ∀ p ∈ ac.cycle, r (sysLabel p.1) = true := hrsrc
   -- The reported cycle, read in the region-restricted graph with the selected marks.
   let rc : TRegionCycle (TGBAProduct.initialStates tgba sysInit)
       (TGBAProduct.getSuccessors tgba sysSucc sysLabel)
@@ -614,9 +618,6 @@ theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List 
         obtain ⟨⟨ds, hds⟩, -, rfl⟩ := List.mem_map.mp hd
         obtain ⟨e, he, hse⟩ := hM ds hds _ hgd
         obtain ⟨i, hi, rfl⟩ := mem_cycleEdges_iff.mp he
-        -- move the witness onto `ac.cycle`, the goal cannot be rewritten the other way, since its
-        -- length proof depends on the list
-        rw [← hcyc] at hi hse
         have hmod : (i + 1) % ac.cycle.length < ac.cycle.length := Nat.mod_lt _ (by omega)
         rw [getElem!_pos ac.cycle i hi,
           getElem!_pos ac.cycle ((i + 1) % ac.cycle.length) hmod] at hse
@@ -641,10 +642,7 @@ theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List 
     sysSucc sysLabel sysInit extra r (ltl3ba_marks_lt _ htg) rc
   refine ⟨ρ, hρrun, fun ds hds => ⟨sel ds hds, hmem ds hds, ?_, ?_⟩,
     fun hsat => (Formula.toNNF_correct_neg _ kept).mpr ((ltl3ba_accepts _ htg _).mp hlang) hsat,
-    fun n => ?_⟩
-  rotate_left 2
-  · -- the region cycle is the reported lasso
-    rw [← hstates n, ← hstem, ← hcyc]
+    hstates⟩
   · -- the region: `◇□ r` on the run's letters, and `r` implies each selected option's region
     obtain ⟨N, hN⟩ := hregionρ
     refine (TGBAProduct.eventuallyAlways_iff_indexed_run (sel ds hds).1 sysLabel ρ).mpr ⟨N, fun n hn => ?_⟩
@@ -660,6 +658,29 @@ theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List 
       (List.getElem_eq_getD (l := extra) (i := i) .ff).symm
     rw [hgi] at hj
     exact ⟨j, (BoolFormula.eval_iff_holds _ _).mp hj⟩
+
+/-- Completeness of the prune with the split given: a reported witness is a run satisfying every hoisted conjunct through one of its options and violating the kept property.
+
+The prune checks each conjunct's option on that option's own region, and `hstate` makes every step out of a state agree on
+each hoisted region, so availability one at a time implies availability together. -/
+theorem modelCheckPruneSplit_nonEmpty_sat (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
+    (sysInit : List SysState) (sysSucc : SysState → Array (LStep α SysState))
+    (sysLabel : SysState → Std.HashSet α)
+    (hstate : ∀ ds ∈ dss, ∀ d ∈ ds, LSys.StateOnly sysSucc sysLabel d.1.eval)
+    {stem loop : List (SysState × Nat)}
+    (h : modelCheckPruneSplit kept dss sysInit sysSucc sysLabel = .nonEmpty stem loop) :
+    ∃ ρ : Nat → LSys.Edge α SysState, (LSys.toSpec sysSucc sysInit sysLabel).isRun ρ ∧
+      (∀ ds ∈ dss, ∃ d ∈ ds, NNF.FairDisjunct.holds (LSys.valuation sysLabel ρ) d) ∧
+      ¬ Formula.directSatisfies (LSys.valuation sysLabel ρ) kept ∧
+      (∀ n, (lassoAt stem loop.tail n).map Prod.fst = some (ρ n).1) := by
+  obtain ⟨tgba, htg⟩ := Option.isSome_iff_exists.mp (ltl3ba_isSome (kept.toNNF false))
+  rw [modelCheckPruneSplit_eq kept dss sysInit sysSucc sysLabel htg] at h
+  obtain ⟨bits, ac, hstem, hcyc, hfair⟩ := streettCheck_nonEmpty_valid _ (CompiledSpec.of_wf _) _ _ _ _ h
+  rw [← hcyc] at hfair
+  obtain ⟨ρ, hρ, hdss, hviol, hstates⟩ :=
+    exists_run_of_validated_lasso kept dss sysInit sysSucc sysLabel hstate htg bits ac hfair
+  rw [hstem, hcyc] at hstates
+  exact ⟨ρ, hρ, hdss, hviol, hstates⟩
 
 /-! ## Routes -/
 
