@@ -499,8 +499,7 @@ set_option maxHeartbeats 1000000 in
 /-- The witness half of `modelCheckPruneSplit_nonEmpty_sat`: a lasso that the prune's report-time
 validator accepts, at whatever bitmask the reporting search had committed, is a run satisfying every
 hoisted conjunct through one of its options and violating the kept property. `hstate` is what makes the
-selected options jointly available on that run. Stated on its own so that a route which validates its
-lasso itself can reuse it. -/
+selected options jointly available on that run. -/
 theorem exists_run_of_validated_lasso (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
     (sysInit : List SysState) (sysSucc : SysState → Array (LStep α SysState))
     (sysLabel : SysState → Std.HashSet α)

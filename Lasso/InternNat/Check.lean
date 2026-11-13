@@ -12,8 +12,8 @@ module
   - `checkSplit`, `checkBranches`, `check`: `modelCheckUnderFairnessDisjunctiveHoistOfStep` over ids
   - `checkNat`, `pruneApplicableNat`: the same at atoms `Nat`, compiled once
   - `IdTable`, `internSys`: interning system states, and the system over ids that results
-  - `checkFair`: the entry point. It validates a counterexample on the system and leaves anything else to the shipped
-    route, behind `@[noinline, nospecialize]` barriers
+  - `checkFair`: the entry point. It reads a counterexample back through the table and leaves anything else to the
+    shipped route, behind `@[noinline, nospecialize]` barriers
 
   Proves, in `InternNat/Correct.lean`:
   - `checkFair_empty_unsat`: (Soundness) an `.empty` result means every run of `sys` satisfies `φ`
@@ -184,8 +184,7 @@ def St.load (sys : IdSys α τ) (st : St τ) (i : Nat) : (Array (LStep α Nat) �
   (r, ⟨table, calls + 1⟩)
 
 /-- The system over ids that the table fixes, for rebuilding a counterexample: the callback again, each target
-looked up, none interned. Reconstruction stays inside the explored part, whose targets are all interned, and the
-lasso is validated on the system anyway. -/
+looked up, none interned. Reconstruction stays inside the explored part, whose targets are all interned. -/
 def St.snapshot (sys : IdSys α τ) (st : St τ) : LSys.StepFn α Nat := sys.peek st.table
 
 /-- The shipped fused expansion lines its marks up with its successors. -/
@@ -221,19 +220,18 @@ def keptExpand (sys : IdSys α τ) (tgba : TGBA α) (cs : CompiledSpec Vertex (S
   let (r, st) := st.load sys p.1
   (TGBAProduct.keptExpandWithOptsOfStep tgba (fun _ => r) cs keep p, st)
 
-/-- What a check reports: no counterexample, one over ids with what validating it needs, or nothing to report
-(a search diverged, or a find failed to rebuild), in which case the caller runs the shipped route. -/
-inductive Outcome (α : Type u) [BEq α] [Hashable α] where
+/-- What a check reports: no counterexample, one over ids, or nothing to report (a search diverged, or a find
+failed to rebuild), in which case the caller runs the shipped route. -/
+inductive Outcome where
   | empty (explored : Nat)
-  | found (stem loop : List Vertex) (tgba : TGBA α) (dss : List (List (NNF.FairDisjunct α)))
-      (regions : Nat)
+  | found (stem loop : List Vertex)
   | fallback
 
 /-- One branch: `modelCheckPruneSplitOfStep` and `streettCheckP` over ids. The search runs with a spec compiled
 over a placeholder system, whose system-dependent fields it never reads; reconstruction compiles the spec over the
 snapshot. -/
 def checkSplit (sys : IdSys α τ) (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
-    (initial : List Nat) (st : St τ) : Outcome α × St τ :=
+    (initial : List Nat) (st : St τ) : Outcome × St τ :=
   match ltl3ba (kept.toNNF false) with
   | none => (.empty 0, st)
   | some tgba =>
@@ -248,7 +246,7 @@ def checkSplit (sys : IdSys α τ) (kept : Formula α) (dss : List (List (NNF.Fa
       match buildResult csR (memoGraph (witnessMemo aux.witness aux.witnessSuccs) succs) succs
           (csR.spec.regionMarks csR.restrict) init aux.witness aux.witnessOpts anchor stem
           (aux.live.size + aux.dead.size) with
-      | .nonEmpty stem loop => (.found stem loop tgba dss 0, st)
+      | .nonEmpty stem loop => (.found stem loop, st)
       | .empty _ => (.fallback, st)
     | some (none, aux, st) =>
       match pruneLoopM cs (fun st keep p => keptExpand sys tgba cs st keep p)
@@ -262,13 +260,13 @@ def checkSplit (sys : IdSys α τ) (kept : Formula α) (dss : List (List (NNF.Fa
         match buildResult (csR.atBits C.regions) (memoGraph (witnessMemo wit ws) (C.graph csR csR.spec))
             succs (csR.spec.regionMarks (C.region csR)) init wit wopts anchor
             ((bfsFindPath aux.dead succs init (· == anchor)).getD [anchor]) n with
-        | .nonEmpty stem loop => (.found stem loop tgba dss C.regions, st)
+        | .nonEmpty stem loop => (.found stem loop, st)
         | .empty _ => (.fallback, st)
 
 /-- The branches in order, as `firstNonEmpty`: the first counterexample is the answer, otherwise the explored
 counts add up. All branches share one table. -/
 def checkBranches (sys : IdSys α τ) (dss : List (List (NNF.FairDisjunct α))) (initial : List Nat) :
-    List (List (List (NNF.FairDisjunct α)) × List (NNF α)) → Nat → St τ → Outcome α × St τ
+    List (List (List (NNF.FairDisjunct α)) × List (NNF α)) → Nat → St τ → Outcome × St τ
   | [], explored, st => (.empty explored, st)
   | b :: bs, explored, st =>
     match checkSplit sys (keptProperty b.2) (dss ++ b.1) initial st with
@@ -279,7 +277,7 @@ variable [DecidableEq α]
 
 /-- `modelCheckUnderFairnessDisjunctiveHoistOfStep` over ids. Returns the final table and the number of callback
 runs. -/
-def check (sys : IdSys α τ) (φ : Formula α) (initial : List Nat) (table : τ) : Outcome α × τ × Nat :=
+def check (sys : IdSys α τ) (φ : Formula α) (initial : List Nat) (table : τ) : Outcome × τ × Nat :=
   let split := hoistFairness (φ.toNNF false).splitConj
   let rehoisted := rehoist split.2
   let (o, st) := checkBranches sys (split.1 ++ rehoisted.1) initial (branches rehoisted.2) 0
@@ -291,7 +289,7 @@ end Core
 /-- `check` at atoms `Nat`. No instance argument is left, so this is compiled once, here, and a caller only
 calls it. -/
 @[noinline] def checkNat {τ : Type v} (sys : IdSys Nat τ) (φ : Formula Nat) (initial : List Nat) (table : τ) :
-    Outcome Nat × τ × Nat :=
+    Outcome × τ × Nat :=
   check sys φ initial table
 
 /-- `pruneApplicable` at atoms `Nat`, compiled once for the same reason. -/
@@ -353,18 +351,8 @@ variable [Inhabited σ] [LawfulBEq σ]
     (sysStep : LSys.StepFn Nat σ) : EmptinessResult (σ × Nat) :=
   (modelCheckFairFNFCrossOfStep φ initial sysStep).map Prod.fst
 
-/-- The check the shipped report runs on its lasso, here on the decoded lasso and the original system, behind a
-barrier: the lasso is an accepting cycle of the product, and the cycle satisfies every hoisted conjunct inside the
-region of the options the reporting search committed (`regions`). It runs the callback on the lasso's states only. -/
-@[noinline, nospecialize] def validate (tgba : TGBA Nat) (dss : List (List (NNF.FairDisjunct Nat)))
-    (initial : List σ) (sysStep : LSys.StepFn Nat σ) (regions : Nat) (stem loop : List (σ × Nat)) : Bool :=
-  let cs := (CompiledSpec.of (streettRSpecOfStep tgba sysStep dss)).atBits regions
-  validLasso (TGBAProduct.getSuccessorsOfStep tgba sysStep) (cs.spec.regionMarks cs.restrict)
-    cs.numMarks (TGBAProduct.initialStates tgba initial) stem loop.tail &&
-  cs.fairCycleOpts (cycleEdges loop.tail)
-
-/-- `modelCheckFairRoutedOfStep` at atoms `Nat`, with the prune run over ids. A counterexample is returned only
-after it validates on the original system; anything the core cannot answer goes to the shipped route. -/
+/-- `modelCheckFairRoutedOfStep` at atoms `Nat`, with the prune run over ids. A counterexample is read back through
+the table; anything the core cannot answer goes to the shipped route. -/
 def checkFair (φ : Formula Nat) (initial : List σ) (sysStep : LSys.StepFn Nat σ) (edgeAtom : Nat → Bool) :
     EmptinessResult (σ × Nat) :=
   if pruneApplicableNat edgeAtom φ then
@@ -373,11 +361,9 @@ def checkFair (φ : Formula Nat) (initial : List σ) (sysStep : LSys.StepFn Nat 
       (acc.push i, t)
     match checkNat (internSys sysStep) φ ids.toList t with
     | (.empty n, _, _) => .empty n
-    | (.found stem loop tgba dss regions, t, _) =>
+    | (.found stem loop, t, _) =>
       match stem.mapM t.decode?, loop.mapM t.decode? with
-      | some stem, some loop =>
-        if validate tgba dss initial sysStep regions stem loop then .nonEmpty stem loop
-        else shippedRouted φ initial sysStep edgeAtom
+      | some stem, some loop => .nonEmpty stem loop
       | _, _ => shippedRouted φ initial sysStep edgeAtom
     | (.fallback, _, _) => shippedRouted φ initial sysStep edgeAtom
   else shippedCross φ initial sysStep

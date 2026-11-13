@@ -7,6 +7,7 @@ module
   - `IdTable.Indexed`: `ids` and `states` are inverse views of the interned states
   - `IdTable.Extends`: an old id keeps its state as the table grows
   - `IdTable.Expanded`: every successor of the state with id `i` has an id
+  - `snap`: the system over ids a table fixes
 
   Proves:
   - `intern_indexed`, `intern_extends`, `intern_ids`: `intern` keeps the table indexed, extends it, and gives the state
@@ -14,9 +15,20 @@ module
   - `step_spec`: at a valid id, `internSys`'s `step` keeps the table indexed, extends it, leaves the id expanded, and
     returns what `peek` reads there on the table it returns
   - `peek_stable`: on an expanded id, `peek` does not change as the table grows
+  - `snap_run_decode`: a run of the snapshot that stays on ids of the table is a run of the system, read through the
+    table, with the same letters
+  - `snap_step_decode`, `snap_label`: between ids of the table, the snapshot's steps and labels are the system's
+  - `snap_step_atoms`: the snapshot's steps carry only atoms the system's steps carry
+  - `IdTable.mapM_decode?_eq_some`: decoding a list succeeds only on ids of the table, and reads each id through it
+
+  Sections:
+  - The table
+  - The system over ids
+  - The snapshot read through the table
 -/
 
 public import Lasso.InternNat.Check
+public import Lasso.LabelledSys
 import all Lasso.InternNat.Check
 
 public section
@@ -24,6 +36,8 @@ public section
 namespace Lasso.InternNat
 
 variable {σ : Type v} [BEq σ] [Hashable σ]
+
+/-! ## The table -/
 
 /-- The dense array and the hash table are inverse views of the interned states. -/
 def IdTable.Indexed (t : IdTable σ) : Prop :=
@@ -142,6 +156,8 @@ theorem Expanded.lt {α : Type u} [BEq α] [Hashable α] {sysStep : LSys.StepFn 
 
 end IdTable
 
+/-! ## The system over ids -/
+
 section InternSys
 
 variable [LawfulBEq σ] [LawfulHashable σ] {α : Type u} [BEq α] [Hashable α]
@@ -217,5 +233,124 @@ theorem peek_stable (sysStep : LSys.StepFn α σ) {t t' : IdTable σ} (ht : t.In
   simp [Std.HashMap.getD_eq_getD_getElem?, hj, IdTable.Extends.ids ht ht' h hj]
 
 end InternSys
+
+/-! ## The snapshot read through the table -/
+
+section Snapshot
+
+variable {α : Type u} [BEq α] [Hashable α]
+
+/-- The snapshot of a table: the system over ids it fixes. -/
+abbrev snap (sysStep : LSys.StepFn α σ) (t : IdTable σ) : LSys.StepFn α Nat := (internSys sysStep).peek t
+
+/-- The snapshot labels an id of the table as the system labels its state. -/
+theorem snap_label (sysStep : LSys.StepFn α σ) {t : IdTable σ} {i : Nat} {s : σ} (hs : t.states[i]? = some s) :
+    (snap sysStep t i).2 = (sysStep s).2 := by
+  obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hs
+  simp [snap, internSys, hi]
+
+/-- A property of every atom the system's steps carry holds of every atom the snapshot's steps carry. -/
+theorem snap_step_atoms (sysStep : LSys.StepFn α σ) (t : IdTable σ) {P : α → Prop}
+    (h : ∀ s, ∀ st ∈ LSys.totalize (fun s => (sysStep s).1) s, ∀ a ∈ st.1, P a) :
+    ∀ i, ∀ st ∈ LSys.totalize (fun j => (snap sysStep t j).1) i, ∀ a ∈ st.1, P a := by
+  intro i st hst a ha
+  rw [LSys.mem_totalize] at hst
+  split at hst
+  · subst hst
+    simp at ha
+  · simp only [snap, internSys] at hst
+    split at hst
+    · obtain ⟨st₀, hst₀, rfl⟩ := Array.mem_map.mp hst
+      exact h _ st₀ (LSys.mem_totalize_of_mem hst₀) a ha
+    · simp at hst
+
+/-- Decoding a list succeeds only on ids of the table, and then reads each id through the table. -/
+theorem IdTable.mapM_decode?_eq_some [Inhabited σ] (t : IdTable σ) {l : List Vertex} {l' : List (σ × Nat)}
+    (h : l.mapM t.decode? = some l') :
+    (∀ p ∈ l, p.1 < t.states.size) ∧ l' = l.map fun p => (t.states[p.1]!, p.2) := by
+  induction l generalizing l' with
+  | nil =>
+    simp at h
+    subst h
+    simp
+  | cons p l ih =>
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨q, hq, l'', hl'', rfl⟩ := h
+    obtain ⟨hl, rfl⟩ := ih hl''
+    unfold IdTable.decode? at hq
+    split at hq
+    · next hp =>
+      cases hq
+      refine ⟨fun x hx => ?_, by simp [getElem!_pos t.states p.1 hp]⟩
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact hp
+      · exact hl x hx
+    · simp at hq
+
+variable [EquivBEq σ] [LawfulHashable σ]
+
+/-- A step of the snapshot between ids of the table is a step of the system, read through the table. -/
+theorem snap_step_decode (sysStep : LSys.StepFn α σ) {t : IdTable σ} (ht : t.Indexed) {i : Nat} {s : σ}
+    (hs : t.states[i]? = some s) {st : LStep α Nat} (hst : st ∈ LSys.totalize (fun j => (snap sysStep t j).1) i)
+    {s' : σ} (hs' : t.states[st.2]? = some s') : (st.1, s') ∈ LSys.totalize (fun s => (sysStep s).1) s := by
+  obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hs
+  have hsnap : (snap sysStep t i).1
+      = (sysStep t.states[i]).1.map fun st => (st.1, t.ids.getD st.2 t.states.size) := by
+    simp [snap, internSys, hi]
+  rw [LSys.mem_totalize] at hst ⊢
+  rw [hsnap] at hst
+  by_cases he : (sysStep t.states[i]).1.isEmpty
+  · -- no steps: the totalizing self-loop on both sides
+    have he' : ((sysStep t.states[i]).1.map fun st => (st.1, t.ids.getD st.2 t.states.size)).isEmpty := by
+      simpa [Array.isEmpty_iff] using he
+    rw [ite_eq_left he'] at hst
+    rw [ite_eq_left he]
+    subst hst
+    have : s' = t.states[i] := by simpa [hi] using hs'.symm
+    simp [this]
+  · have he' : ¬ ((sysStep t.states[i]).1.map fun st => (st.1, t.ids.getD st.2 t.states.size)).isEmpty := by
+      simpa [Array.isEmpty_iff] using he
+    rw [ite_eq_right he'] at hst
+    rw [ite_eq_right he]
+    obtain ⟨st₀, hst₀, rfl⟩ := Array.mem_map.mp hst
+    simp only [Std.HashMap.getD_eq_getD_getElem?] at hs' ⊢
+    cases hj : t.ids[st₀.2]? with
+    | none => simp [hj] at hs'
+    | some j =>
+      have hs₀ : t.states[j]? = some st₀.2 := (ht _ _).mp hj
+      simp only [hj, Option.getD_some] at hs'
+      rw [hs₀, Option.some.injEq] at hs'
+      subst hs'
+      exact hst₀
+
+/-- A run of the snapshot that stays on ids of the table is a run of the system, read through the table, with the same
+letters. -/
+theorem snap_run_decode (sysStep : LSys.StepFn α σ) {t : IdTable σ} (ht : t.Indexed) {initial : List σ}
+    {initIds : List Nat} (hinit : ∀ i ∈ initIds, ∃ s ∈ initial, t.states[i]? = some s)
+    {ρ' : Nat → LSys.Edge α Nat}
+    (hρ' : (LSys.toSpec (fun i => (snap sysStep t i).1) initIds (fun i => (snap sysStep t i).2)).isRun ρ')
+    (hin : ∀ n, (ρ' n).1 < t.states.size) :
+    ∃ ρ : Nat → LSys.Edge α σ,
+      (LSys.toSpec (fun s => (sysStep s).1) initial (fun s => (sysStep s).2)).isRun ρ ∧
+      (∀ n, t.states[(ρ' n).1]? = some (ρ n).1) ∧
+      LSys.valuation (fun s => (sysStep s).2) ρ = LSys.valuation (fun i => (snap sysStep t i).2) ρ' := by
+  obtain ⟨h0, hstep⟩ := (LSys.toSpec_isRun_iff _ _ _ ρ').mp hρ'
+  refine ⟨fun n => (t.states[(ρ' n).1]'(hin n), ((ρ' n).2.1, t.states[(ρ' (n + 1)).1]'(hin (n + 1)))),
+    (LSys.toSpec_isRun_iff _ _ _ _).mpr ⟨?_, fun n => ⟨?_, rfl⟩⟩,
+    fun n => Array.getElem?_eq_getElem (hin n), ?_⟩
+  · obtain ⟨s, hs, hget⟩ := hinit _ h0
+    obtain ⟨_, hs0⟩ := Array.getElem?_eq_some_iff.mp hget
+    show t.states[(ρ' 0).1]'(hin 0) ∈ initial
+    rw [hs0]
+    exact hs
+  · have htgt : t.states[(ρ' n).2.2]? = some (t.states[(ρ' (n + 1)).1]'(hin (n + 1))) := by
+      rw [(hstep n).2]
+      exact Array.getElem?_eq_getElem (hin (n + 1))
+    exact snap_step_decode sysStep ht (Array.getElem?_eq_getElem (hin n)) (hstep n).1 htgt
+  · funext n a
+    simp only [LSys.valuation, snap_label sysStep (Array.getElem?_eq_getElem (hin n))]
+
+end Snapshot
 
 end Lasso.InternNat

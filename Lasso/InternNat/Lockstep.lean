@@ -6,7 +6,6 @@ module
   steps on the same `StreettAuxF` as the shipped `…P` drivers over that snapshot.
 
   Defines:
-  - `snap`: the system over ids a table fixes
   - `ExpandOK`: what the lockstep needs of an expansion
   - `Inv`: the invariant the core carries through a search
 
@@ -19,12 +18,14 @@ module
     snapshot
   - `checkSplit_empty`: a branch that reports `.empty n` is the shipped branch reporting `.empty n` over the snapshot of
     the table it ends with
+  - `checkSplit_found`: a branch that reports a lasso is the shipped branch reporting the same lasso over the snapshot
+    of the table it ends with
 
   Sections:
   - The shipped expansions read the step function only at the source
   - One expansion of the core is the shipped expansion over any later snapshot
   - The drivers in lockstep
-  - One branch: the core's `.empty` is the shipped route's `.empty` over the final snapshot
+  - One branch: the core's verdict is the shipped route's over the final snapshot
 -/
 
 public import Lasso.InternNat.Table
@@ -93,9 +94,6 @@ theorem mem_keptExpandWithOptsOfStep {SysState : Type v} [BEq SysState] [Hashabl
 section Spec
 
 variable {σ : Type v} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
-
-/-- The snapshot of a table: the system over ids it fixes. -/
-abbrev snap (sysStep : LSys.StepFn α σ) (F : IdTable σ) : LSys.StepFn α Nat := (internSys sysStep).peek F
 
 /-- An expanded state's steps on the snapshot, totalized, lead to ids of the table. -/
 theorem peek_targets_lt (sysStep : LSys.StepFn α σ) {t : IdTable σ} (ht : t.Indexed) {i : Nat}
@@ -556,7 +554,7 @@ theorem pruneLoopM_lockstep (sysStep : LSys.StepFn α σ) (tgba : TGBA α) (cs :
 end Drive
 
 
-/-! ## One branch: the core's `.empty` is the shipped route's `.empty` over the final snapshot -/
+/-! ## One branch: the core's verdict is the shipped route's over the final snapshot -/
 
 section Split
 
@@ -595,7 +593,7 @@ theorem pruneLoopP_sameShape {L : Type x} {cs₁ cs₂ : CompiledSpec State L} (
 
 end Split
 
-section SplitEmpty
+section SplitResult
 
 variable {σ : Type v} [BEq σ] [Hashable σ] [LawfulBEq σ] [LawfulHashable σ]
 
@@ -673,6 +671,92 @@ theorem checkSplit_empty [LawfulBEq α] (sysStep : LSys.StepFn α σ) (kept : Fo
           rw [← hshape.keptExpandWithOptsOfStep, pruneLoopP_sameShape hshape _ _ _ _
             (p3 st₂.table p1 (IdTable.Extends.refl _))]
 
-end SplitEmpty
+/-- When a branch of the core reports a lasso, the table it ends with is a bijection extending the one it started from,
+and over that table's snapshot the shipped branch reports the same lasso. -/
+theorem checkSplit_found [LawfulBEq α] (sysStep : LSys.StepFn α σ) (kept : Formula α)
+    (dss : List (List (NNF.FairDisjunct α))) (initial : List Nat) (st : St (IdTable σ)) (hst : st.table.Indexed)
+    (hinit : ∀ i ∈ initial, i < st.table.states.size) {stem loop : List Vertex} {st' : St (IdTable σ)}
+    (h : checkSplit (internSys sysStep) kept dss initial st = (.found stem loop, st')) :
+    st'.table.Indexed ∧ st.table.Extends st'.table ∧
+      modelCheckPruneSplitOfStep kept dss initial (snap sysStep st'.table) = .nonEmpty stem loop := by
+  obtain ⟨tgba, htg⟩ := Option.isSome_iff_exists.mp (ltl3ba_isSome (kept.toNNF false))
+  unfold checkSplit at h
+  rw [htg] at h
+  simp only at h
+  generalize hcsP : CompiledSpec.of (streettRSpecOfStep tgba (fun _ : Nat => ((#[] : Array (LStep α Nat)),
+    (∅ : Std.HashSet α))) dss) = csP at h
+  have hinitV : ∀ q ∈ TGBAProduct.initialStates tgba initial, q.1 < st.table.states.size := by
+    intro q hq
+    simp only [TGBAProduct.initialStates, List.mem_flatMap, List.mem_map] at hq
+    obtain ⟨i, hi, q', -, rfl⟩ := hq
+    exact hinit i hi
+  have hshape : ∀ F : IdTable σ, SameShape csP (CompiledSpec.of (streettRSpecOfStep tgba (snap sysStep F) dss)) := by
+    intro F
+    rw [← hcsP]
+    exact sameShape_of _ _ rfl rfl
+  cases hrun : streettRunM csP 0 (expand (internSys sysStep) tgba csP) (TGBAProduct.initialStates tgba initial) st with
+  | none => simp [hrun] at h
+  | some x =>
+    obtain ⟨res, aux, st₁⟩ := x
+    simp only [hrun] at h
+    obtain ⟨r1, r2, r3, r4⟩ := streettRunM_lockstep sysStep csP 0 (expand_ok sysStep tgba csP)
+      (TGBAProduct.initialStates tgba initial) st _ hrun hst hinitV
+    simp only at r1 r2 r3 r4
+    cases res with
+    | some hit =>
+      -- found by the first search
+      obtain ⟨anchor, stem₀⟩ := hit
+      simp only at h
+      split at h
+      · next stem₁ loop₁ hbr =>
+        simp only [Prod.mk.injEq, Outcome.found.injEq] at h
+        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+        have hrunG : Lasso.streettRunP (CompiledSpec.of (streettRSpecOfStep tgba (snap sysStep st₁.table) dss)) 0
+            (TGBAProduct.expandWithOptsOfStep tgba (snap sysStep st₁.table)
+              (CompiledSpec.of (streettRSpecOfStep tgba (snap sysStep st₁.table) dss)))
+            (TGBAProduct.initialStates tgba initial) = (some (anchor, stem₀), aux) := by
+          rw [← (hshape st₁.table).streettRunP, ← (hshape st₁.table).expandWithOptsOfStep]
+          exact r4 st₁.table r1 (IdTable.Extends.refl _)
+        refine ⟨r1, r2, ?_⟩
+        unfold modelCheckPruneSplitOfStep streettCheckP
+        simp only [htg, hrunG]
+        exact hbr
+      · simp at h
+    | none =>
+      -- found by the prune
+      simp only at h
+      cases hpr : pruneLoopM csP (fun st keep p => keptExpand (internSys sysStep) tgba csP st keep p)
+          (aux.live.size + aux.dead.size) aux.pending.toList st₁ with
+      | none => simp [hpr] at h
+      | some y =>
+        obtain ⟨res₂, n', st₂⟩ := y
+        simp only [hpr] at h
+        cases res₂ with
+        | none => simp at h
+        | some hit =>
+          obtain ⟨anchor, wit, ws, wopts, C⟩ := hit
+          simp only at h
+          split at h
+          · next stem₁ loop₁ hbr =>
+            simp only [Prod.mk.injEq, Outcome.found.injEq] at h
+            obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+            obtain ⟨p1, p2, p3⟩ := pruneLoopM_lockstep sysStep tgba csP _ _ st₁ _ hpr r1
+              (fun c hc v hv => r3.pending c (Array.mem_toList_iff.mp hc) v hv)
+            simp only at p1 p2 p3
+            have hrunG : Lasso.streettRunP (CompiledSpec.of (streettRSpecOfStep tgba (snap sysStep st₂.table) dss))
+                0 (TGBAProduct.expandWithOptsOfStep tgba (snap sysStep st₂.table)
+                  (CompiledSpec.of (streettRSpecOfStep tgba (snap sysStep st₂.table) dss)))
+                (TGBAProduct.initialStates tgba initial) = (none, aux) := by
+              rw [← (hshape st₂.table).streettRunP, ← (hshape st₂.table).expandWithOptsOfStep]
+              exact r4 st₂.table p1 p2
+            refine ⟨p1, r2.trans p2, ?_⟩
+            unfold modelCheckPruneSplitOfStep streettCheckP
+            simp only [htg, hrunG]
+            rw [← (hshape st₂.table).keptExpandWithOptsOfStep, pruneLoopP_sameShape (hshape st₂.table) _ _ _ _
+              (p3 st₂.table p1 (IdTable.Extends.refl _))]
+            exact hbr
+          · simp at h
+
+end SplitResult
 
 end Lasso.InternNat

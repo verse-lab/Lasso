@@ -4,8 +4,9 @@ module
   Soundness and completeness of `checkFair`, under the hypotheses of `modelCheckFairRoutedOfStep_empty_unsat` and
   `modelCheckFairRoutedOfStep_nonEmpty_sat`. An `.empty` branch is the shipped branch over the final table's snapshot
   (`checkSplit_empty`), and a run of the system stays in the part the core explored, so it is a run of the snapshot. A
-  reported lasso was validated on the system, so that direction needs no invariant of the table. Adapted from the
-  interned experiment (`InternedFairCorrect.lean`).
+  reported lasso is the shipped branch's lasso over that snapshot (`checkSplit_found`), and the run the shipped theorem
+  gives for it stays on ids of the table, so it is a run of the system (`snap_run_decode`). Adapted from the interned
+  experiment (`InternedFairCorrect.lean`).
 
   Defines:
   - `internInit`: one step of the fold in `checkFair` that interns the initial states
@@ -14,8 +15,7 @@ module
   - `snapshot_explored`, `run_transfer`: a product run of the system never leaves the explored part, and is a run of the
     snapshot reading the same letters
   - `checkSplit_empty_unsat`, `check_empty_unsat`: soundness of a branch and of the core, with no finiteness assumed
-  - `check_found`, `validate_sat`: a reported lasso carries one branch's automaton and conjuncts, and is a run violating
-    that branch
+  - `checkBranches_found`, `check_found`: a reported lasso is one branch's shipped lasso over the final snapshot
   - `checkFair_empty_unsat`: (Soundness) an `.empty` result means every run of `sys` satisfies `φ`
   - `checkFair_nonEmpty_sat`: (Completeness) a `.nonEmpty` result yields a run of `sys` violating `φ`, through the
     reported lasso
@@ -341,83 +341,62 @@ theorem check_empty_unsat (sysStep : LSys.StepFn α σ) (φ : Formula α) (initi
 end Sound
 
 
-/-! ## Counterexamples
-
-A counterexample is reported only after it validates on the system, so this direction needs no invariant of the
-table: only which branch's automaton and hoisted conjuncts the reported lasso carries. -/
+/-! ## Counterexamples -/
 
 section Found
 
-/-- A branch reports a lasso with the automaton of its kept property and its own hoisted conjuncts. -/
-theorem checkSplit_found {τ : Type w} (sys : IdSys α τ) (kept : Formula α) (dss : List (List (NNF.FairDisjunct α)))
-    (initial : List Nat) (st : St τ) {stem loop : List Vertex} {tgba : TGBA α}
-    {dss' : List (List (NNF.FairDisjunct α))} {regions : Nat} {st' : St τ}
-    (h : checkSplit sys kept dss initial st = (.found stem loop tgba dss' regions, st')) :
-    ltl3ba (kept.toNNF false) = some tgba ∧ dss' = dss := by
-  unfold checkSplit at h
-  split at h
-  · simp at h
-  · next tgba' htg =>
-    try dsimp only at h
-    split at h
-    · simp at h
-    · try dsimp only at h
-      split at h
-      · simp only [Prod.mk.injEq, Outcome.found.injEq] at h
-        obtain ⟨⟨-, -, rfl, rfl, -⟩, -⟩ := h
-        exact ⟨htg, rfl⟩
-      · simp at h
-    · try dsimp only at h
-      split at h
-      · simp at h
-      · simp at h
-      · try dsimp only at h
-        split at h
-        · simp only [Prod.mk.injEq, Outcome.found.injEq] at h
-          obtain ⟨⟨-, -, rfl, rfl, -⟩, -⟩ := h
-          exact ⟨htg, rfl⟩
-        · simp at h
+variable [LawfulBEq α]
 
-/-- The branches report the first lasso a branch reports, with that branch's automaton and hoisted conjuncts. -/
-theorem checkBranches_found {τ : Type w} (sys : IdSys α τ) (dss : List (List (NNF.FairDisjunct α)))
-    (initial : List Nat) :
-    ∀ (bs : List (List (List (NNF.FairDisjunct α)) × List (NNF α))) (explored : Nat) (st : St τ)
-      {stem loop : List Vertex} {tgba : TGBA α} {dss' : List (List (NNF.FairDisjunct α))} {regions : Nat},
-      (checkBranches sys dss initial bs explored st).1 = .found stem loop tgba dss' regions →
-      ∃ b ∈ bs, ltl3ba ((keptProperty b.2).toNNF false) = some tgba ∧ dss' = dss ++ b.1 := by
+/-- The branches report the first lasso a branch reports, on a table extending the one they started from, and over
+that table's snapshot the branch's shipped check reports the same lasso. -/
+theorem checkBranches_found (sysStep : LSys.StepFn α σ) (dss : List (List (NNF.FairDisjunct α)))
+    (initIds : List Nat) :
+    ∀ (bs : List (List (List (NNF.FairDisjunct α)) × List (NNF α))) (explored : Nat) (st : St (IdTable σ)),
+      st.table.Indexed → (∀ i ∈ initIds, i < st.table.states.size) →
+      ∀ {stem loop : List Vertex} {st' : St (IdTable σ)},
+      checkBranches (internSys sysStep) dss initIds bs explored st = (.found stem loop, st') →
+      st'.table.Indexed ∧ st.table.Extends st'.table ∧
+        ∃ b ∈ bs, modelCheckPruneSplitOfStep (keptProperty b.2) (dss ++ b.1) initIds (snap sysStep st'.table)
+          = .nonEmpty stem loop := by
   intro bs
   induction bs with
   | nil => intro _ _ _ _ _ _ _ h; simp [checkBranches] at h
   | cons b bs ih =>
-    intro explored st stem loop tgba dss' regions h
+    intro explored st hst hinit stem loop st' h
     rw [checkBranches] at h
-    cases hr : checkSplit sys (keptProperty b.2) (dss ++ b.1) initial st with
+    cases hr : checkSplit (internSys sysStep) (keptProperty b.2) (dss ++ b.1) initIds st with
     | mk res st₁ =>
       rw [hr] at h
       cases res with
       | empty m =>
         simp only at h
-        obtain ⟨e, he, hrest⟩ := ih _ st₁ h
-        exact ⟨e, List.mem_cons_of_mem _ he, hrest⟩
-      | found stem₁ loop₁ tgba₁ dss₁ regions₁ =>
-        simp only [Outcome.found.injEq] at h
-        obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-        exact ⟨b, List.mem_cons_self, checkSplit_found sys _ _ initial st hr⟩
+        obtain ⟨hst₁, hext₁, -⟩ := checkSplit_empty sysStep _ _ initIds st hst hinit hr
+        obtain ⟨h1, h2, e, he, h3⟩ :=
+          ih _ st₁ hst₁ (fun i hi => Nat.lt_of_lt_of_le (hinit i hi) hext₁.size_le) h
+        exact ⟨h1, hext₁.trans h2, e, List.mem_cons_of_mem _ he, h3⟩
+      | found stem₁ loop₁ =>
+        simp only [Prod.mk.injEq, Outcome.found.injEq] at h
+        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+        obtain ⟨h1, h2, h3⟩ := checkSplit_found sysStep _ _ initIds st hst hinit hr
+        exact ⟨h1, h2, b, List.mem_cons_self, h3⟩
       | fallback => simp at h
 
 variable [DecidableEq α] in
-/-- `check` reports a lasso of some branch, with that branch's automaton and hoisted conjuncts. -/
-theorem check_found {τ : Type w} (sys : IdSys α τ) (φ : Formula α) (initial : List Nat) (table : τ)
-    {stem loop : List Vertex} {tgba : TGBA α} {dss : List (List (NNF.FairDisjunct α))} {regions : Nat}
-    {F : τ} {calls : Nat} (h : check sys φ initial table = (.found stem loop tgba dss regions, F, calls)) :
-    ∃ b ∈ branches (rehoist (hoistFairness (φ.toNNF false).splitConj).2).2,
-      ltl3ba ((keptProperty b.2).toNNF false) = some tgba ∧
-      dss = (hoistFairness (φ.toNNF false).splitConj).1 ++ (rehoist (hoistFairness (φ.toNNF false).splitConj).2).1
-        ++ b.1 := by
+/-- `check` reports a lasso of some branch, on a table extending the one it started from, and over that table's
+snapshot the branch's shipped check reports the same lasso. -/
+theorem check_found (sysStep : LSys.StepFn α σ) (φ : Formula α) (initIds : List Nat) (table : IdTable σ)
+    (ht : table.Indexed) (hinitI : ∀ i ∈ initIds, i < table.states.size) {stem loop : List Vertex}
+    {F : IdTable σ} {calls : Nat} (h : check (internSys sysStep) φ initIds table = (.found stem loop, F, calls)) :
+    F.Indexed ∧ table.Extends F ∧
+      ∃ b ∈ branches (rehoist (hoistFairness (φ.toNNF false).splitConj).2).2,
+        modelCheckPruneSplitOfStep (keptProperty b.2) ((hoistFairness (φ.toNNF false).splitConj).1 ++
+          (rehoist (hoistFairness (φ.toNNF false).splitConj).2).1 ++ b.1) initIds (snap sysStep F)
+          = .nonEmpty stem loop := by
   unfold check at h
   dsimp only at h
   simp only [Prod.mk.injEq] at h
-  exact checkBranches_found sys _ initial _ 0 ⟨table, 0⟩ h.1
+  obtain ⟨hcb, rfl, -⟩ := h
+  exact checkBranches_found sysStep _ initIds _ 0 ⟨table, 0⟩ ht hinitI (Prod.ext hcb rfl)
 
 end Found
 
@@ -434,15 +413,20 @@ def internInit (p : Array Nat × IdTable σ) (s : σ) : Array Nat × IdTable σ 
 
 omit [Inhabited σ] in
 /-- Interning the initial states keeps the table a bijection and grows it, keeps the ids already collected, hands out
-valid ids only, and gives every state an id among those collected. -/
+valid ids only, gives every state an id among those collected, and collects no other new ids. -/
 theorem foldl_internInit (l : List σ) :
     ∀ (acc : Array Nat) (t : IdTable σ), t.Indexed → (∀ i ∈ acc, i < t.states.size) →
       (l.foldl internInit (acc, t)).2.Indexed ∧ t.Extends (l.foldl internInit (acc, t)).2 ∧
       (∀ i ∈ acc, i ∈ (l.foldl internInit (acc, t)).1) ∧
       (∀ i ∈ (l.foldl internInit (acc, t)).1, i < (l.foldl internInit (acc, t)).2.states.size) ∧
-      (∀ s ∈ l, ∃ i, (l.foldl internInit (acc, t)).2.ids[s]? = some i ∧ i ∈ (l.foldl internInit (acc, t)).1) := by
+      (∀ s ∈ l, ∃ i, (l.foldl internInit (acc, t)).2.ids[s]? = some i ∧
+        i ∈ (l.foldl internInit (acc, t)).1) ∧
+      (∀ i ∈ (l.foldl internInit (acc, t)).1,
+        i ∈ acc ∨ ∃ s ∈ l, (l.foldl internInit (acc, t)).2.states[i]? = some s) := by
   induction l with
-  | nil => intro acc t ht hacc; exact ⟨ht, IdTable.Extends.refl _, fun _ hi => hi, hacc, by simp⟩
+  | nil =>
+    intro acc t ht hacc
+    exact ⟨ht, IdTable.Extends.refl _, fun _ hi => hi, hacc, by simp, fun _ hi => .inl hi⟩
   | cons s rest ih =>
     intro acc t ht hacc
     simp only [List.foldl_cons]
@@ -454,12 +438,18 @@ theorem foldl_internInit (l : List σ) :
       · exact IdTable.Indexed.lt ht₁ (IdTable.intern_ids t ht s)
     have hstep : internInit (acc, t) s = (acc.push (t.intern s).1, (t.intern s).2) := rfl
     rw [hstep]
-    obtain ⟨hI, hE, hK, hA, hM⟩ := ih (acc.push (t.intern s).1) (t.intern s).2 ht₁ hacc₁
+    obtain ⟨hI, hE, hK, hA, hM, hD⟩ := ih (acc.push (t.intern s).1) (t.intern s).2 ht₁ hacc₁
     refine ⟨hI, (IdTable.intern_extends t s).trans hE, fun i hi => hK i (Array.mem_push.mpr (Or.inl hi)), hA,
-      fun x hx => ?_⟩
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact ⟨_, IdTable.Extends.ids ht₁ hI hE (IdTable.intern_ids t ht _), hK _ (Array.mem_push.mpr (Or.inr rfl))⟩
-    · exact hM x hx
+      fun x hx => ?_, fun i hi => ?_⟩
+    · rcases List.mem_cons.mp hx with rfl | hx
+      · exact ⟨_, IdTable.Extends.ids ht₁ hI hE (IdTable.intern_ids t ht _),
+          hK _ (Array.mem_push.mpr (Or.inr rfl))⟩
+      · exact hM x hx
+    · rcases hD i hi with hi | ⟨s', hs', hget⟩
+      · rcases Array.mem_push.mp hi with hi | rfl
+        · exact .inl hi
+        · exact .inr ⟨s, List.mem_cons_self, hE _ _ (IdTable.intern_decode t ht s)⟩
+      · exact .inr ⟨s', List.mem_cons_of_mem _ hs', hget⟩
 
 /-- **Soundness of the entry point**: an `.empty` result means every run of the system satisfies `φ`, as for
 `modelCheckFairRoutedOfStep_empty_unsat`. `sysFR` is owed only to the shipped route the core falls back to. -/
@@ -476,7 +466,7 @@ theorem checkFair_empty_unsat (φ : Formula Nat) (initial : List σ) (sysStep : 
   · split at h
     next ids t hfold =>
     have hfold' : initial.foldl internInit (#[], IdTable.empty) = (ids, t) := hfold
-    obtain ⟨hI, -, -, hA, hM⟩ := foldl_internInit initial #[] IdTable.empty IdTable.indexed_empty (by simp)
+    obtain ⟨hI, -, -, hA, hM, -⟩ := foldl_internInit initial #[] IdTable.empty IdTable.indexed_empty (by simp)
     rw [hfold'] at hI hA hM
     split at h
     · next n' t' calls hcore =>
@@ -484,39 +474,18 @@ theorem checkFair_empty_unsat (φ : Formula Nat) (initial : List σ) (sysStep : 
       exact check_empty_unsat sysStep φ initial ids.toList t hI (fun i hi => hA i (Array.mem_toList_iff.mp hi))
         (fun s hs => let ⟨i, hi, hiI⟩ := hM s hs; ⟨i, hi, Array.mem_toList_iff.mpr hiI⟩) hcore
     · split at h
-      · split at h
-        · simp at h
-        · exact hrouted h
+      · simp at h
       · exact hrouted h
     · exact hrouted h
   · rw [shippedCross] at h
     exact modelCheckFairFNFCrossOfStep_empty_unsat φ initial sysStep sysFR (EmptinessResult.map_eq_empty h)
 
-omit [LawfulHashable σ] in
-/-- A lasso that `validate` accepts is a run of the system that satisfies every hoisted conjunct, violates the kept
-property, and visits the lasso's states. -/
-theorem validate_sat (kept : Formula Nat) (dss : List (List (NNF.FairDisjunct Nat))) (initial : List σ)
-    (sysStep : LSys.StepFn Nat σ)
-    (hstate : ∀ ds ∈ dss, ∀ d ∈ ds, LSys.StateOnly (fun s => (sysStep s).1) (fun s => (sysStep s).2) d.1.eval)
-    {tgba : TGBA Nat} (htg : ltl3ba (kept.toNNF false) = some tgba) (regions : Nat) {stem loop : List (σ × Nat)}
-    (hv : validate tgba dss initial sysStep regions stem loop = true) :
-    ∃ ρ : Nat → LSys.Edge Nat σ,
-      (LSys.toSpec (fun s => (sysStep s).1) initial (fun s => (sysStep s).2)).isRun ρ ∧
-      (∀ ds ∈ dss, ∃ d ∈ ds, NNF.FairDisjunct.holds (LSys.valuation (fun s => (sysStep s).2) ρ) d) ∧
-      ¬ Formula.directSatisfies (LSys.valuation (fun s => (sysStep s).2) ρ) kept ∧
-      (∀ n, (lassoAt stem loop.tail n).map Prod.fst = some (ρ n).1) := by
-  have hspec : streettRSpecOfStep tgba sysStep dss
-      = streettRSpecOf tgba (fun s => (sysStep s).1) (fun s => (sysStep s).2) dss :=
-    streettRSpecOfStep_eq tgba _ _ dss
-  unfold validate at hv
-  simp only [Bool.and_eq_true, hspec, TGBAProduct.getSuccessorsOfStep_eq', CompiledSpec.atBits_spec,
-    CompiledSpec.atBits_restrict, CompiledSpec.atBits_numMarks] at hv
-  obtain ⟨ρ, hρ, hdss, hviol, hstates⟩ := exists_run_of_validated_lasso kept dss initial _ _ hstate htg regions
-    (TAcceptingCycle.ofValid hv.1) (by rw [TAcceptingCycle.ofValid_cycle]; exact hv.2)
-  refine ⟨ρ, hρ, hdss, hviol, fun n => ?_⟩
-  have := hstates n
-  simp only [TAcceptingCycle.ofValid_stem, TAcceptingCycle.ofValid_cycle] at this
-  exact this
+private theorem mem_of_lassoAt {State : Type _} {stem cycle : List State} {i : Nat} {s : State}
+    (h : lassoAt stem cycle i = some s) : s ∈ stem ∨ s ∈ cycle := by
+  unfold lassoAt at h
+  split at h
+  · exact .inl (List.mem_of_getElem? h)
+  · exact .inr (List.mem_of_getElem? h)
 
 /-- **Completeness of the entry point**: a `.nonEmpty` result is a run of the system that violates `φ` and visits the
 reported lasso's states, under the hypotheses of `modelCheckFairRoutedOfStep_nonEmpty_sat`. -/
@@ -537,26 +506,53 @@ theorem checkFair_nonEmpty_sat (φ : Formula Nat) (initial : List σ) (sysStep :
   split at h
   · next hprune =>
     split at h
-    next ids t _ =>
+    next ids t hfold =>
+    have hfold' : initial.foldl internInit (#[], IdTable.empty) = (ids, t) := hfold
+    obtain ⟨hI, -, -, hA, -, hD⟩ := foldl_internInit initial #[] IdTable.empty IdTable.indexed_empty (by simp)
+    rw [hfold'] at hI hA hD
     split at h
     · simp at h
-    · next stem' loop' tgba dss regions t' calls hcore =>
+    · next stem' loop' t' calls hcore =>
       split at h
-      · split at h
-        · next hv =>
-          cases h
-          obtain ⟨b, hb, htg, rfl⟩ := check_found (internSys sysStep) φ ids.toList t hcore
-          obtain ⟨ρ, hρ, hdss, hviol, hstates⟩ := validate_sat _ _ initial sysStep
-            (stateOnly_of_pruneApplicable hsteps hprune b hb) htg regions hv
-          -- the violated goal is the branch's kept conjuncts negated, so they all hold on this run
-          have hkept := Classical.not_not.mp (fun hno => hviol ((directSatisfies_keptProperty _ _).mpr hno))
-          have hkept' := (branches_correct _ _).mpr
-            ⟨b, hb, fun ds hds => hdss ds (List.mem_append_right _ hds), hkept⟩
-          refine ⟨ρ, hρ, (Formula.toNNF_correct_neg _ φ).mpr ((NNF.satisfies_splitConj _ _).mpr
+      · next stemD loopD hstem hloop =>
+        cases h
+        obtain ⟨hF, hext, b, hb, hG⟩ := check_found sysStep φ ids.toList t hI
+          (fun i hi => hA i (Array.mem_toList_iff.mp hi)) hcore
+        -- the shipped theorem over the snapshot, for the branch that reported the lasso
+        obtain ⟨ρ', hρ', hdss, hviol, hstates⟩ := modelCheckPruneSplit_nonEmpty_sat _ _ ids.toList
+          (fun i => (snap sysStep t' i).1) (fun i => (snap sysStep t' i).2)
+          (stateOnly_of_pruneApplicable (snap_step_atoms sysStep t' hsteps) hprune b hb)
+          ((modelCheckPruneSplitOfStep_eq _ _ _ _ _).symm.trans hG)
+        obtain ⟨hstemI, rfl⟩ := t'.mapM_decode?_eq_some hstem
+        obtain ⟨hloopI, rfl⟩ := t'.mapM_decode?_eq_some hloop
+        -- that run visits only the lasso's ids, all of them ids of the table
+        have hin : ∀ n, (ρ' n).1 < t'.states.size := by
+          intro n
+          obtain ⟨p, hp, hp1⟩ := Option.map_eq_some_iff.mp (hstates n)
+          rw [← hp1]
+          rcases mem_of_lassoAt hp with hp | hp
+          · exact hstemI p hp
+          · exact hloopI p (List.mem_of_mem_tail hp)
+        obtain ⟨ρ, hρ, hdec, hval⟩ := snap_run_decode sysStep hF (initial := initial)
+          (fun i hi => by
+            rcases hD i (Array.mem_toList_iff.mp hi) with hi | ⟨s, hs, hget⟩
+            · simp at hi
+            · exact ⟨s, hs, hext i s hget⟩) hρ' hin
+        -- the violated goal is the branch's kept conjuncts negated, so they all hold on this run
+        have hkept := Classical.not_not.mp (fun hno => hviol ((directSatisfies_keptProperty _ _).mpr hno))
+        have hkept' := (branches_correct _ _).mpr
+          ⟨b, hb, fun ds hds => hdss ds (List.mem_append_right _ hds), hkept⟩
+        refine ⟨ρ, hρ, ?_, fun n => ?_⟩
+        · rw [hval]
+          exact (Formula.toNNF_correct_neg _ φ).mpr ((NNF.satisfies_splitConj _ _).mpr
             ((hoistFairness_correct _ (φ.toNNF false).splitConj).mpr
               ⟨fun ds hds => hdss ds (List.mem_append_left _ (List.mem_append_left _ hds)), (rehoist_correct _ _).mpr
-                ⟨fun ds hds => hdss ds (List.mem_append_left _ (List.mem_append_right _ hds)), hkept'⟩⟩)), hstates⟩
-        · exact hrouted h
+                ⟨fun ds hds => hdss ds (List.mem_append_left _ (List.mem_append_right _ hds)), hkept'⟩⟩))
+        · -- the decoded lasso's `n`-th state is the run's
+          obtain ⟨p, hp, hp1⟩ := Option.map_eq_some_iff.mp (hstates n)
+          obtain ⟨hlt, hget⟩ := Array.getElem?_eq_some_iff.mp (hdec n)
+          rw [← List.map_tail, lassoAt_map, Option.map_map, hp]
+          simp [hp1, getElem!_pos t'.states (ρ' n).1 hlt, hget]
       · exact hrouted h
     · exact hrouted h
   · next hcross =>
