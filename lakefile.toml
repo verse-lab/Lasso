@@ -6,12 +6,12 @@ testDriver = "LassoTests"
 [[require]]
 name = "lentil"
 git = "https://github.com/verse-lab/Lentil.git"
-rev = "9659a16e2b4e1c234644e2ac930733b3841d1aec"
+rev = "404150e925f860d3f044aa797abcfe3a543178b8"
 
 [[require]]
 name = "batteries"
 git = "https://github.com/leanprover-community/batteries"
-rev = "v4.36.0"
+rev = "v4.37.0"
 
 [[lean_lib]]
 name = "Lasso"

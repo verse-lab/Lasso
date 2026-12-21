@@ -227,6 +227,7 @@ theorem toSpec_isRun_ofRun {sysSucc : SysState → Array SysState} {sysInit : Li
   show ((∅ : Std.HashSet α), τ (n + 1)) ∈ totalize (unlabelled sysSucc) (τ n)
   have hmem : τ (n + 1) ∈ totalizeSucc sysSucc (τ n) := hstep n
   rw [totalizeSucc] at hmem
+  dsimp only at hmem
   split at hmem
   · next he =>
     have hemp : sysSucc (τ n) = #[] := Array.isEmpty_iff.mp he
